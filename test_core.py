@@ -84,5 +84,36 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(dll.call_count, 1)
 
 
+class ExtremeTests(unittest.TestCase):
+    def detector(self):
+        import copy
+        from core import DEFAULTS, Extremes
+        config = copy.deepcopy(DEFAULTS)
+        config['delay'] = 3
+        for rule in config['alerts'].values():
+            rule.update(ticks=20, mb=50000)
+        return Extremes(config)
+
+    def test_bin_threshold_at_end_of_twenty_intervals(self):
+        detector = self.detector()
+        for i in range(21):
+            moved = i * 2500 * 1024**2
+            detector.feed(Sample(i * 3, 100 + moved, 50000 * 1024**2 - moved))
+        self.assertEqual(detector.events, [(60, 'Bin emptied')])
+
+    def test_rise_drop_gap_and_repeat_suppression(self):
+        detector = self.detector()
+        for i, gb in enumerate([0, 51, 52, 60, 9, 8]):
+            detector.feed(Sample(i * 3, gb * 1000 * 1024**2))
+        detector.feed(Sample(3600, 100 * 1000 * 1024**2))
+        self.assertEqual(detector.events, [(3, 'Rise'), (12, 'Drop')])
+
+    def test_slow_changes_do_not_trigger(self):
+        detector = self.detector()
+        for i in range(100):
+            detector.feed(Sample(i * 3, i * 2 * 1000 * 1024**2))
+        self.assertFalse(detector.events)
+
+
 if __name__ == '__main__':
     unittest.main()

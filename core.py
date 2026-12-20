@@ -138,7 +138,56 @@ def measure(letter, include_bin=True, folders=(), cancelled=lambda: False):
     return Sample(time.time(), free.value, recycled, ignored)
 
 
-DEFAULTS = {'delay': 5.0, 'include_bin': True, 'folders': [], 'load_previous': True,
+ALERTS = {
+    'Rise': dict(enabled=True, ticks=20, mb=500, color='#22c55e', icon='balloon'),
+    'Drop': dict(enabled=True, ticks=20, mb=500, color='#ef4444', icon='freed'),
+    'Bin emptied': dict(enabled=True, ticks=20, mb=500, color='#389aff', icon='bin'),
+}
+
+
+class Extremes:
+    """Compare each reading with the most extreme baseline in the preceding N intervals."""
+    def __init__(self, config):
+        from collections import deque
+        self.rules = config['alerts']
+        self.queues = {key: deque() for key in self.rules}
+        self.active = set()
+        self.previous = None
+        self.index = 0
+        self.max_gap = config['delay'] * 2.5
+        self.events = []
+
+    def feed(self, sample):
+        if self.previous and sample.timestamp - self.previous.timestamp > self.max_gap:
+            self.active.clear()
+            for queue in self.queues.values():
+                queue.clear()
+        for key, rule in self.rules.items():
+            if not rule['enabled']:
+                continue
+            queue = self.queues[key]
+            while queue and queue[0][0] < self.index - rule['ticks']:
+                queue.popleft()
+            # A bin transfer changes actual free space but leaves the cleanup total stable.
+            value = {'Rise': sample.total, 'Drop': -sample.total,
+                     'Bin emptied': -sample.recycled}[key]
+            threshold = rule['mb'] * 1024**2
+            hit = bool(queue and value - queue[0][1] >= threshold)
+            if hit and key == 'Bin emptied':
+                hit = sample.free > queue[0][2]
+            if hit and key not in self.active:
+                self.events.append((sample.timestamp, key))
+                self.active.add(key)
+            elif not hit:
+                self.active.discard(key)
+            while queue and queue[-1][1] >= value:
+                queue.pop()
+            queue.append((self.index, value, sample.free))
+        self.index += 1
+        self.previous = sample
+
+
+DEFAULTS = {'window_minutes': 60, 'alerts': ALERTS, 'delay': 5.0, 'include_bin': True, 'folders': [], 'load_previous': True,
             'theme': 'dark', 'selected': ['C'], 'colors': {}, 'close_action': 'ask'}
 
 
@@ -155,6 +204,7 @@ class Store:
                 id INTEGER PRIMARY KEY, session INTEGER NOT NULL, timestamp REAL NOT NULL,
                 free INTEGER NOT NULL, recycled INTEGER NOT NULL, ignored INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS readings_session ON readings(session, id);
+            CREATE INDEX IF NOT EXISTS readings_time ON readings(session,timestamp);
             CREATE TABLE IF NOT EXISTS markers (
                 id INTEGER PRIMARY KEY, session INTEGER NOT NULL, timestamp REAL NOT NULL,
                 value INTEGER NOT NULL);
@@ -207,6 +257,16 @@ class Store:
             if not self.db.execute('SELECT 1 FROM markers WHERE session=?', (sid,)).fetchone():
                 self.db.execute('INSERT INTO markers(session,timestamp,value) VALUES (?,?,?)',
                                 (sid, sample.timestamp, sample.total))
+
+    def recent(self, sid, cutoff, ticks):
+        # Warm up rolling comparisons before the left edge of the chart.
+        rows = self.db.execute("""
+            SELECT timestamp,free,recycled,ignored FROM readings WHERE session=? AND timestamp>=?
+            ORDER BY timestamp,id""", (sid, cutoff)).fetchall()
+        before = self.db.execute("""
+            SELECT timestamp,free,recycled,ignored FROM readings WHERE session=? AND timestamp<?
+            ORDER BY timestamp DESC,id DESC LIMIT ?""", (sid, cutoff, ticks + 1)).fetchall()
+        return [Sample(*row) for row in reversed(before)], [Sample(*row) for row in rows]
 
     def history(self, sid, limit=10000):
         rows = self.db.execute('SELECT timestamp,free,recycled,ignored FROM readings WHERE session=? ORDER BY id DESC LIMIT ?',

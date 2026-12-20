@@ -1,4 +1,4 @@
-"""KrzysiuFreeSpace 0.2 — a small Windows disk cleanup logger."""
+"""KrzysiuFreeSpace 0.3 — a small Windows disk cleanup logger."""
 import copy
 import json
 import os
@@ -9,17 +9,18 @@ from bisect import bisect_left
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, QRectF, QPointF
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPalette
+from PySide6.QtGui import QPixmap, QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPalette
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
     QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QSystemTrayIcon, QTabWidget,
     QToolTip, QVBoxLayout, QWidget,
 )
-from core import Store, drives, format_size, measure, normalize_folders, relative_time
+from PySide6.QtWidgets import QSpinBox, QGridLayout
+from core import ALERTS, Extremes, Store, drives, format_size, measure, normalize_folders, relative_time
 
 APP_NAME = 'KrzysiuFreeSpace'
-VERSION = '0.2'
+VERSION = '0.3'
 TITLE = f'{APP_NAME} {VERSION}'
 GITHUB_URL = 'https://github.com/Krzysiu'
 COFFEE_URL = 'https://buymeacoffee.com/krzysiunet'
@@ -63,35 +64,81 @@ def apply_theme(app, theme):
                      'QGroupBox { margin-top: 12px; }')
 
 
+ICONS = ASSETS.parent / 'icons'
+
+
+def icon_files():
+    return sorted((p for p in ICONS.glob('*') if p.suffix.lower() in ('.svg', '.ico', '.png')),
+                  key=lambda p: p.name.lower())
+
+
+def alert_icon(name):
+    for path in icon_files():
+        if name in (path.name, path.stem):
+            return QIcon(str(path))
+    return QIcon()
+
+
 class Chart(QWidget):
     def __init__(self, letter, config):
         super().__init__()
         self.letter, self.config = letter, config
         self.samples, self.markers = [], []
         self.hover = None
+        self.end = time.time()
+        self.origin = None
+        self.axis_width = 80
+        self.detector = Extremes(config)
         self.setMouseTracking(True)
         self.setMinimumSize(270, 140)
 
     def area(self):
-        return QRectF(80, 18, max(40, self.width() - 100), max(60, self.height() - 65))
+        return QRectF(self.axis_width, 18, max(40, self.width() - self.axis_width - 20), max(60, self.height() - 65))
 
-    def bounds(self):
-        values = [s.total for s in self.samples]
-        low, high = min(values), max(values)
-        margin = max((high - low) * 0.12, 1024 * 1024)
-        return max(0, low - margin), high + margin
+    @property
+    def cutoff(self):
+        return self.end - self.config['window_minutes'] * 60
+
+    @property
+    def start(self):
+        if self.origin is None:
+            return self.cutoff
+        return max(self.cutoff, min(self.origin, self.end - 1))
+
+    def advance(self, now):
+        self.end = now
+        first = bisect_left(self.samples, self.cutoff, key=lambda row: row.timestamp)
+        if first:
+            del self.samples[:first]
+            self.hover = None
+        if not self.samples:
+            self.origin = None
+        elif self.origin is None:
+            self.origin = self.samples[0].timestamp
+        self.detector.events = [e for e in self.detector.events if e[0] >= self.start]
+        self.update()
+
+    def reload(self, store, sid):
+        self.end = time.time()
+        self.hover = None
+        self.detector = Extremes(self.config)
+        ticks = max(rule['ticks'] for rule in self.config['alerts'].values())
+        self.origin = None
+        before, self.samples = store.recent(sid, self.cutoff, ticks)
+        for sample in before + self.samples:
+            self.detector.feed(sample)
+        self.advance(self.samples[-1].timestamp if self.samples else self.end)
 
     def x_for(self, stamp):
         area = self.area()
-        start, end = self.samples[0].timestamp, self.samples[-1].timestamp
-        return area.left() + (stamp - start) / max(end - start, 1) * area.width()
+        return area.left() + (stamp - self.start) / (self.end - self.start) * area.width()
 
     def mouseMoveEvent(self, event):
         if not self.samples or not self.area().contains(event.position()):
             self.leaveEvent(event)
             return
         fraction = (event.position().x() - self.area().left()) / self.area().width()
-        target = self.samples[0].timestamp + fraction * (self.samples[-1].timestamp - self.samples[0].timestamp)
+        target = self.start + fraction * (self.end - self.start)
         timestamps = [s.timestamp for s in self.samples]
         idx = bisect_left(timestamps, target)
         choices = [i for i in (idx - 1, idx) if 0 <= i < len(timestamps)]
@@ -130,47 +177,72 @@ class Chart(QWidget):
         if not self.samples:
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, 'Waiting for a measurement…')
             return
-        area, (low, high) = self.area(), self.bounds()
+        low = min(s.free for s in self.samples)
+        high = max(s.total for s in self.samples)
+        margin = max((high - low) * 0.1, 1024**2)
+        low, high = max(0, low - margin), high + margin
+        step = (high - low) / 4
+        unit = 1024**3 if high >= 1024**3 else 1024**2
+        suffix = 'GiB' if unit == 1024**3 else 'MiB'
+        precision = 0
+        while step / unit < 10 ** -precision:
+            precision += 1
+        labels = [f'{(low + step * i) / unit:.{precision}f} {suffix}' for i in range(5)]
+        self.axis_width = max(80, 14 + max(p.fontMetrics().horizontalAdvance(t) for t in labels))
+        area = self.area()
         for i in range(5):
             y = area.bottom() - area.height() * i / 4
             p.setPen(QColor('#d5dce6' if light else '#344258'))
             p.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
             p.setPen(foreground)
-            p.drawText(QRectF(2, y - 12, 72, 24), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                       format_size(low + (high - low) * i / 4))
-        for fraction in (0, 1):
-            stamp = self.samples[0].timestamp + fraction * (self.samples[-1].timestamp - self.samples[0].timestamp)
-            x = area.left() + area.width() * fraction
-            p.drawText(QRectF(x - 50 if fraction == 0 else x - 85, area.bottom() + 9, 100, 30),
+            p.drawText(QRectF(2, y - 12, self.axis_width - 10, 24), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       labels[i])
+        for fraction in (0, 0.5, 1):
+            stamp = self.start + (self.end - self.start) * fraction
+            x = self.x_for(stamp)
+            p.drawText(QRectF(min(x - 45, self.width() - 92), area.bottom() + 6, 90, 30),
                        Qt.AlignmentFlag.AlignCenter, datetime.fromtimestamp(stamp).strftime('%H:%M:%S'))
-        p.setClipRect(area.adjusted(-4, -4, 4, 4))
         p.setPen(QPen(foreground, 1, Qt.PenStyle.DashLine))
         for stamp, _ in self.markers:
-            if self.samples[0].timestamp <= stamp <= self.samples[-1].timestamp:
+            if self.start <= stamp <= self.end:
                 x = self.x_for(stamp)
                 p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
-        path = QPainterPath()
-        # Preserve extrema when reducing long histories to screen resolution.
-        points = []
-        buckets = {}
-        for index, sample in enumerate(self.samples):
-            bucket = int(self.x_for(sample.timestamp))
-            buckets.setdefault(bucket, []).append(index)
-        for indices in buckets.values():
-            points.extend(sorted(set((indices[0], indices[-1],
-                                      min(indices, key=lambda i: self.samples[i].total),
-                                      max(indices, key=lambda i: self.samples[i].total)))))
-        for count, index in enumerate(points):
-            sample = self.samples[index]
-            point = QPointF(self.x_for(sample.timestamp), area.bottom() - (sample.total - low) / (high - low) * area.height())
-            if count == 0:
-                path.moveTo(point)
-            else:
-                path.lineTo(point)
-        p.setPen(QPen(QColor(palette['line']), 2.2))
-        p.drawPath(path)
-        p.setBrush(QColor(palette['line']))
-        p.drawEllipse(point, 3, 3)
+        scale = area.width() / (self.end - self.start)
+        for field, color, style in [('free', palette['line'], Qt.PenStyle.SolidLine),
+                                    ('total', palette['excluded'], Qt.PenStyle.DashLine)]:
+            if field == 'total' and not (self.config['include_bin'] or any(path[:2].upper() == self.letter + ':' for path in self.config['folders'])):
+                continue
+            path = QPainterPath()
+            previous = None
+            p.setPen(QPen(QColor(color), 2, style))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for sample in self.samples:
+                point = QPointF(area.left() + (sample.timestamp - self.start) * scale,
+                                area.bottom() - (getattr(sample, field) - low) / (high - low) * area.height())
+                if previous is None or sample.timestamp - previous > self.config['delay'] * 2.5:
+                    path.moveTo(point)
+                    p.drawPoint(point)
+                else:
+                    path.lineTo(point)
+                previous = sample.timestamp
+            p.drawPath(path)
+            p.setBrush(QColor(color))
+            p.drawEllipse(point, 3, 3)
+        for stamp, key in self.detector.events:
+            rule = self.config['alerts'][key]
+            x = self.x_for(stamp)
+            color = QColor(rule['color'])
+            p.setPen(QPen(color, 1.5, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
+            pix = alert_icon(rule['icon']).pixmap(24, 24)
+            if not pix.isNull():
+                tint = QPainter(pix)
+                tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                tint.fillRect(pix.rect(), color)
+                tint.end()
+                y = area.top() + area.height() * 0.3
+                p.fillRect(QRectF(x - 12, y - 12, 24, 24), background)
+                p.drawPixmap(round(x - 12), round(y - 12), 24, 24, pix)
         if self.hover is not None and self.hover < len(self.samples):
             x = self.x_for(self.samples[self.hover].timestamp)
             p.setPen(QPen(foreground, 1, Qt.PenStyle.DotLine))
@@ -189,13 +261,42 @@ class Panel(QWidget):
         self.status = QLabel('Ready')
         self.status.setWordWrap(True)
         self.chart = Chart(letter, config)
-        for widget in (self.title, self.delta):
-            layout.addWidget(widget)
+        header = QHBoxLayout()
+        header.addWidget(self.title)
+        header.addStretch()
+        self.legend = []
+        for _ in range(2):
+            line, label = QLabel(), QLabel()
+            header.addWidget(line)
+            header.addWidget(label)
+            self.legend.append((line, label))
+        layout.addLayout(header)
+        layout.addWidget(self.delta)
         layout.addWidget(self.chart, 1)
         layout.addWidget(self.status)
         self.refresh()
 
     def refresh(self):
+        config = self.chart.config
+        colors = colors_for(config, self.letter)
+        parts = ['Free']
+        if config['include_bin']:
+            parts.append('Recycle Bin')
+        if any(path[:2].upper() == self.letter + ':' for path in config['folders']):
+            parts.append('ignored folders')
+        for index, (line, label) in enumerate(self.legend):
+            visible = index == 0 or len(parts) > 1
+            line.setVisible(visible)
+            label.setVisible(visible)
+            label.setText(' + '.join(parts) if index else 'Actual free')
+            pix = QPixmap(32, 10)
+            pix.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pix)
+            style = Qt.PenStyle.DashLine if index else Qt.PenStyle.SolidLine
+            painter.setPen(QPen(QColor(colors['excluded' if index else 'line']), 2, style))
+            painter.drawLine(1, 5, 31, 5)
+            painter.end()
+            line.setPixmap(pix)
         self.title.setText(f'{self.letter}:  ' + (format_size(self.chart.samples[-1].total) if self.chart.samples else '—'))
         if self.chart.samples:
             sample = self.chart.samples[-1]
@@ -227,9 +328,14 @@ class Settings(QDialog):
         self.bin = QCheckBox('Count Recycle Bin as free space')
         self.bin.setChecked(config['include_bin'])
         form.addRow(self.bin)
-        self.restore = QCheckBox('Load previous session on startup')
-        self.restore.setChecked(config['load_previous'])
-        form.addRow(self.restore)
+        self.minutes = QSpinBox()
+        self.minutes.setRange(1, 1440)
+        self.minutes.setValue(config['window_minutes'])
+        self.minutes.setSuffix(' min')
+        form.addRow('Rolling time window', self.minutes)
+        refresh = QPushButton('Refresh drives')
+        refresh.clicked.connect(parent.refresh_drives)
+        form.addRow(refresh)
         self.close_action = QComboBox()
         for label, value in (('Ask every time', 'ask'), ('Hide to tray', 'hide'), ('Quit application', 'quit')):
             self.close_action.addItem(label, value)
@@ -276,11 +382,34 @@ class Settings(QDialog):
         reset = QPushButton('Restore automatic colors for this drive')
         reset.clicked.connect(self.reset_colors)
         appearance_form.addRow(reset)
-        hint = QLabel('Colors are saved separately for each drive and theme. '
-                      'The Recycle Bin color is used in details and tooltips; the chart has one line.')
+        hint = QLabel('Colors are saved separately for each drive and theme.')
         hint.setWordWrap(True)
         appearance_form.addRow(hint)
         tabs.addTab(appearance, 'Colors')
+        alerts = QWidget()
+        grid = QGridLayout(alerts)
+        self.rules = {}
+        for col, label in enumerate(('Alert', 'Ticks', 'MiB', 'Color', 'Icon')):
+            grid.addWidget(QLabel(label), 0, col)
+        for row, key in enumerate(ALERTS, 1):
+            enabled = QCheckBox(key)
+            ticks, mb = QSpinBox(), QSpinBox()
+            ticks.setRange(1, 10000)
+            mb.setRange(1, 100000000)
+            color = QPushButton()
+            color.clicked.connect(lambda checked=False, b=color: self.choose_alert_color(b))
+            icon = QComboBox()
+            for path in icon_files():
+                icon.addItem(QIcon(str(path)), path.stem, path.name)
+            self.rules[key] = (enabled, ticks, mb, color, icon)
+            for column, widget in enumerate(self.rules[key]):
+                grid.addWidget(widget, row, column)
+        defaults = QPushButton('Reset to defaults')
+        defaults.clicked.connect(lambda: self.load_rules(ALERTS))
+        grid.addWidget(defaults, 5, 0, 1, 5)
+        grid.setRowStretch(6, 1)
+        self.load_rules(config['alerts'])
+        tabs.addTab(alerts, 'Extremes alerts')
         self.drive.currentTextChanged.connect(self.refresh_colors)
         self.theme.currentTextChanged.connect(self.refresh_colors)
         self.refresh_colors()
@@ -288,6 +417,26 @@ class Settings(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
+
+    @staticmethod
+    def set_alert_color(button, value):
+        button.setText(value)
+        button.setStyleSheet(f'border: 3px solid {value}; border-radius: 4px;')
+
+    def choose_alert_color(self, button):
+        color = QColorDialog.getColor(QColor(button.text()), self, 'Alert color')
+        if color.isValid():
+            self.set_alert_color(button, color.name())
+
+    def load_rules(self, rules):
+        for key, (enabled, ticks, mb, color, icon) in self.rules.items():
+            rule = rules[key]
+            enabled.setChecked(rule['enabled'])
+            ticks.setValue(rule['ticks'])
+            mb.setValue(rule['mb'])
+            self.set_alert_color(color, rule['color'])
+            index = icon.findData(rule['icon'])
+            icon.setCurrentIndex(max(0, index if index >= 0 else icon.findText(rule['icon'])))
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, 'Choose a folder to count as free space')
@@ -319,9 +468,12 @@ class Settings(QDialog):
         self.refresh_colors()
 
     def result_config(self):
+        for key, (enabled, ticks, mb, color, icon) in self.rules.items():
+            self.config['alerts'][key] = dict(enabled=enabled.isChecked(), ticks=ticks.value(),
+                mb=mb.value(), color=color.text(), icon=icon.currentData() or ALERTS[key]['icon'])
         self.config.update(delay=self.delay.value(), include_bin=self.bin.isChecked(),
                            close_action=self.close_action.currentData(),
-                           load_previous=self.restore.isChecked(), theme=self.theme.currentText(),
+                           window_minutes=self.minutes.value(), theme=self.theme.currentText(),
                            folders=normalize_folders([self.folders.item(i).text() for i in range(self.folders.count())]))
         return self.config
 
@@ -349,6 +501,13 @@ class Window(QMainWindow):
     def __init__(self, store):
         super().__init__()
         self.store, self.config = store, store.config()
+        self.restore = False
+        if store.db.execute('SELECT 1 FROM readings LIMIT 1').fetchone():
+            self.restore = QMessageBox.question(
+                self, TITLE, 'Load previous sessions and markers?\n'
+                'Choose No to start fresh. Saved readings will be kept.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
         self.panels, self.sessions, self.readers, self.buttons = {}, {}, {}, {}
         self.pending_markers = set()
         self.closing = False
@@ -374,7 +533,10 @@ class Window(QMainWindow):
         settings.clicked.connect(self.settings)
         about = QPushButton('About')
         about.clicked.connect(self.about)
-        for widget in (self.now, marker, settings, about):
+        reset = QPushButton('Reset charts')
+        reset.clicked.connect(self.reset_charts)
+        reset.setToolTip('Start fresh on all active drives and keep older readings in the database')
+        for widget in (self.now, marker, reset, settings, about):
             row.addWidget(widget)
         layout.addLayout(row)
         drive_row = QHBoxLayout()
@@ -382,9 +544,6 @@ class Window(QMainWindow):
         self.drive_buttons = QHBoxLayout()
         drive_row.addLayout(self.drive_buttons)
         drive_row.addStretch()
-        refresh = QPushButton('Refresh drives')
-        refresh.clicked.connect(self.refresh_drives)
-        drive_row.addWidget(refresh)
         layout.addLayout(drive_row)
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         scroll = QScrollArea()
@@ -394,9 +553,6 @@ class Window(QMainWindow):
         self.empty = QLabel('Turn on a drive above to start logging.')
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.empty)
-        self.status = QLabel('One line per drive. Hover for details. Add a marker to track your next cleanup.')
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sample)
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
@@ -414,6 +570,18 @@ class Window(QMainWindow):
         self.refresh_drives()
         self.timer.start(round(self.config['delay'] * 1000))
         QTimer.singleShot(0, self.sample)
+
+    def reset_charts(self):
+        for letter, panel in self.panels.items():
+            self.sessions[letter] = self.store.session(
+                letter, self.config['include_bin'], self.config['folders'], False)
+            self.pending_markers.discard(letter)
+            panel.chart.reload(self.store, self.sessions[letter])
+            panel.chart.markers = []
+            panel.delta.setText('Waiting for first measurement')
+            panel.status.clear()
+            panel.refresh()
+        self.sample()
 
     def save_config(self):
         try:
@@ -444,12 +612,12 @@ class Window(QMainWindow):
                 del self.panels[letter]
         for letter in sorted(self.config['selected']):
             if letter not in self.sessions:
-                self.sessions[letter] = self.store.session(letter, self.config['include_bin'], self.config['folders'], self.config['load_previous'])
+                self.sessions[letter] = self.store.session(letter, self.config['include_bin'], self.config['folders'], self.restore)
             if letter not in self.panels:
                 panel = Panel(letter, self.config)
                 self.panels[letter] = panel
                 self.splitter.addWidget(panel)
-                panel.chart.samples = self.store.history(self.sessions[letter])
+                panel.chart.reload(self.store, self.sessions[letter])
                 panel.chart.markers = self.store.markers(self.sessions[letter])
                 if panel.chart.samples:
                     panel.status.setText('Restored history · waiting for a current measurement')
@@ -500,7 +668,8 @@ class Window(QMainWindow):
         panel = self.panels.get(letter)
         if panel and sid == self.sessions[letter]:
             panel.chart.samples.append(sample)
-            panel.chart.samples = panel.chart.samples[-10000:]
+            panel.chart.detector.feed(sample)
+            panel.chart.advance(sample.timestamp)
             panel.chart.markers = self.store.markers(sid)
             panel.refresh()
             panel.status.setText(f'Saved {datetime.fromtimestamp(sample.timestamp):%H:%M:%S}')
@@ -543,6 +712,9 @@ class Window(QMainWindow):
                     del self.panels[letter]
         self.save_config()
         apply_theme(QApplication.instance(), self.config['theme'])
+        for letter, panel in self.panels.items():
+            panel.chart.config = self.config
+            panel.chart.reload(self.store, self.sessions[letter])
         self.sync_panels()
         self.timer.start(round(self.config['delay'] * 1000))
         self.sample()
@@ -623,7 +795,6 @@ class Window(QMainWindow):
         if self.readers:
             for worker in self.readers.values():
                 worker.requestInterruption()
-            self.status.setText('Finishing active measurements…')
             event.ignore()
             return
         self.store.close()

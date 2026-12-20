@@ -1,4 +1,4 @@
-# KrzysiuFreeSpace 0.2
+# KrzysiuFreeSpace 0.3
 
 <img src="assets/icon.svg" width="88" alt="KrzysiuFreeSpace icon">
 
@@ -23,14 +23,21 @@ tray and restore your previous session later. It never deletes files for you.
 [Author](https://github.com/Krzysiu) ·
 [Buy Me a Coffee](https://buymeacoffee.com/krzysiunet)
 
-![Dark theme with three drives and example readings](assets/screenshot-dark.png)
+## Screenshots
 
-<details>
-<summary>Light theme (example readings)</summary>
+**Light theme · Drive selection and alert settings**
 
-![Light theme](assets/screenshot-light.png)
+The balloon marks a rise, the weight a drop, and the blue bin a Recycle Bin
+event. Each alert has its own icon, color, threshold and time span.
 
-</details>
+![Drive buttons and alert settings with balloon, weight and bin icons](assets/screenshot-light.png)
+
+**Dark theme · Single drive with custom colors**
+
+The red line shows actual free space on E. The dashed green line includes the
+Recycle Bin. Hover over the chart to see the difference at a particular time.
+
+![Drive E with custom chart colors and a tooltip showing 4.95 GiB in the bin](assets/screenshot-dark.png)
 
 **AI disclosure:** this project was built with AI assistance (OpenAI Codex),
 from Krzysiu's ideas and requirements. The code, UI, documentation and icon were
@@ -54,8 +61,12 @@ so the Recycle Bin belongs to the user whose cleanup you are tracking.
 - Toggle drive buttons at the top. Each active drive gets its own chart, stacked
   vertically with horizontal dividers. Drag the dividers to resize panels.
   For many drives, scroll vertically.
-- One line shows **logged free space**: actual free space plus the enabled
-  exclusions. By default, files in that drive's Recycle Bin count as free.
+- The solid line shows actual free space. The dashed line adds the Recycle Bin
+  and any ignored folders. The lines overlap when the excluded size is zero.
+- The chart fills the available width from the first readings and scrolls once
+  the window is full. It advances with each new reading. Change the default one-hour window
+  in Settings (1–1,440 minutes). Reset charts starts new sessions and markers
+  for all active drives without deleting previous readings.
 - Hover over a chart to see when a reading was taken, the logged total, the value
   without the Recycle Bin, actual free space, ignored folders and marker change.
 - The first successful reading creates a marker. **Add marker** sets a fresh
@@ -73,7 +84,21 @@ so the Recycle Bin belongs to the user whose cleanup you are tracking.
 ## Settings
 
 **General:** measurement interval, Recycle Bin monitoring (on by default),
-Load previous session, light/dark theme, and what X does.
+rolling window, drive list refresh, light/dark theme and close behavior.
+
+**Extremes alerts** marks the first reading that reaches the threshold within
+the chosen number of measurement intervals. Each alert defaults to 500 MiB over 20 ticks. At 3 seconds per tick, 20 ticks span a minute.
+A sustained threshold crossing gets one marker until the condition clears.
+
+- Green balloon and red weight track gains and losses in the logged total.
+- A blue bin marks a decrease in Recycle Bin size accompanied by a gain in
+  actual free space. This is an estimate based on readings. Partial emptying
+  can also trigger it. Monitoring the bin must be enabled.
+
+Customize each alert independently or reset all three to defaults. Add SVG,
+PNG or ICO files to the icons folder and reopen Settings to select them.
+Icons are tinted with the chosen alert color. Changing thresholds recalculates
+alerts from the available readings.
 
 **Ignore folders:** add folders whose contents should count as free space, just
 like the Recycle Bin. `C:\junk` affects C only, never D. Nothing is deleted or
@@ -85,8 +110,8 @@ as empty; access errors fail that reading instead of saving an incomplete total.
 **Colors:** customize each drive's chart background, line/button color and the
 accent used for Recycle Bin and ignored-folder details. Light and dark themes
 have separate overrides. Automatic colors give C a red accent, D blue, and so
-on, with softly tinted chart backgrounds. Each chart has a single line and no legend. The header shows the total once;
-Recycle Bin and ignored-folder details are available in the tooltip.
+on, with softly tinted chart backgrounds. The header shows the logged total.
+Hover to inspect actual space, the Recycle Bin and ignored folders.
 
 ## Sessions and data
 
@@ -100,17 +125,17 @@ The location is retained from version 0.1 so existing data can be imported
 without moving it. Legacy readings are imported once; the old table is retained.
 Back up this file to keep your history and settings. It is not part of the repository.
 
-With **Load previous session** enabled, the latest compatible session and its
-markers are restored separately for each drive letter. Disable it to start fresh
-on the next launch. Turning a drive off pauses new measurements for it; turning
+When saved readings exist, startup asks whether to load previous sessions.
+Yes resumes the latest compatible session and markers for each drive.
+No starts fresh. Turning a drive off pauses new measurements for it; turning
 it back on continues its current session. The app measures only while running,
 including while hidden in the tray.
 
 Changing the Recycle Bin option or a drive's ignored folders starts a new session
 for affected drives, so a settings change cannot look like cleanup progress.
 Previous sessions remain in the database; this version has no session browser.
-The chart displays the latest 10,000 readings of the active session; all readings
-remain saved. Gaps between runs are connected on the chart, not measured.
+Only the rolling window is visible. All readings remain saved in the database.
+Long gaps are shown as breaks and reset alert comparisons.
 A different physical disk with the same letter shares that letter's history.
 
 ## What the numbers mean

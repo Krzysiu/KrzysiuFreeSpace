@@ -61,6 +61,54 @@ class UITests(unittest.TestCase):
             item.stop()
         self.temp.cleanup()
 
+    def test_flat_line_stays_at_right_edge_between_readings(self):
+        chart = self.window.panels['C'].chart
+        last = chart.samples[-1]
+        stamp = last.timestamp + 5
+        self.window.record('C', self.window.sessions['C'],
+                           Sample(stamp, last.free, last.recycled, last.ignored))
+        QTest.qWait(1200)
+        self.assertAlmostEqual(chart.x_for(stamp), chart.area().right())
+
+    def test_reset_and_rolling_time(self):
+        chart = self.window.panels['C'].chart
+        sid = self.window.sessions['C']
+        stamp = chart.samples[-1].timestamp
+        chart.samples.append(Sample(stamp + 100, 1024**4))
+        chart.advance(stamp + 100)
+        self.assertAlmostEqual(chart.x_for(stamp), chart.area().left())
+        self.assertAlmostEqual(chart.x_for(stamp + 100), chart.area().right())
+        chart.advance(stamp + 3601)
+        self.assertAlmostEqual(chart.start, stamp + 1)
+        self.assertEqual(len(chart.samples), 1)
+        chart.advance(stamp + 3701)
+        self.assertFalse(chart.samples)
+        self.window.reset_charts()
+        self.wait_readings()
+        self.assertNotEqual(sid, self.window.sessions['C'])
+        self.assertTrue(self.window.store.history(sid))
+        self.assertEqual(len(chart.samples), 1)
+        self.assertEqual(chart.markers[0][0], chart.samples[0].timestamp)
+
+    def test_restore_prompt_and_alert_rendering(self):
+        path = Path(self.temp.name) / 'test.db'
+        with patch.object(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes), patch.object(Window, 'sample', lambda self: None):
+            other = Window(Store(path))
+        self.assertEqual(other.sessions['C'], self.window.sessions['C'])
+        other.quitting = True
+        other.close()
+        other.deleteLater()
+        chart = self.window.panels['C'].chart
+        chart.samples = [Sample(chart.end - 3, 10**9, 10**9), Sample(chart.end, 2 * 10**9)]
+        for row in chart.samples:
+            chart.detector.feed(row)
+        self.assertEqual(chart.detector.events[-1][1], 'Bin emptied')
+        self.assertFalse(chart.grab().isNull())
+        dialog = Settings(self.window.config, ['C'], self.window)
+        for key, fields in dialog.rules.items():
+            self.assertFalse(fields[-1].itemIcon(fields[-1].currentIndex()).pixmap(24, 24).isNull())
+        dialog.deleteLater()
+
     def test_multiple_drives_marker_and_tooltip(self):
         self.window.buttons['D'].click()
         self.window.buttons['E'].click()
@@ -131,4 +179,3 @@ class UITests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-

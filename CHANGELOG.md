@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3 — 2026-12-20
+
+- Compare actual free space (solid line) with cleanup progress including the
+  Recycle Bin and ignored folders (dashed line). Each chart has a color legend.
+- New sessions use the full chart width immediately. The time window grows
+  until it reaches the configured limit, one hour by default.
+- Fixed the line drifting backwards between readings. The time axis now
+  advances only when a new measurement arrives.
+- Improved vertical axis precision so small changes on large drives are visible.
+- Choose whether to resume saved sessions at startup. Reset charts starts
+  fresh on active drives and keeps earlier readings in the database.
+- Added rise, drop and Recycle Bin alerts. Each marks the first threshold
+  crossing with a vertical dashed line and a colored icon. Configure ticks,
+  MiB, color and icon independently or restore the defaults.
+- Included balloon, weight and bin icons. Custom SVG, ICO and PNG files
+  are loaded from the icons folder.
+- Moved Refresh drives to Settings and removed the instructional footer.
+
 ## 0.2
 
 - Standardized the entry point as KrzysiuFreeSpace.pyw and removed the Polish launcher.
