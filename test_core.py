@@ -55,6 +55,17 @@ class CoreTests(unittest.TestCase):
             self.assertNotEqual(store.session('C', True, [], False), c)
             store.close()
 
+    def test_restoring_missing_marker_uses_earliest_reading(self):
+        store = Store(':memory:')
+        sid = store.session('D', True, [], False)
+        store.add(sid, Sample(10, 100, 50, 25))
+        store.add(sid, Sample(20, 300))
+        with store.db:
+            store.db.execute('DELETE FROM markers WHERE session=?', (sid,))
+        self.assertEqual(store.session('D', True, [], True), sid)
+        self.assertEqual(store.markers(sid), [(10, 175)])
+        store.close()
+
     def test_legacy_import_is_once_only(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'legacy.db'

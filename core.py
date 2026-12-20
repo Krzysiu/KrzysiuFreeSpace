@@ -1,4 +1,5 @@
 """Windows measurements, settings and session storage for KrzysiuFreeSpace."""
+from translations import tr
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -26,25 +27,23 @@ class Sample:
 def format_size(value, signed=False):
     sign = ('+' if value > 0 else '-') if signed and value else ('-' if value < 0 else '')
     number = abs(value)
-    if not number:
-        return '0 B'
-    units = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
+    units = tr('units')
     index = 0
     while number >= 1024 and index < len(units) - 1:
         number /= 1024
         index += 1
     text = f'{number:.2f}'.rstrip('0').rstrip('.') if index else str(int(number))
-    return f'{sign}{text} {units[index]}'
+    return tr('size', sign=sign, number=text, unit=units[index])
 
 
 def relative_time(timestamp, now=None):
     seconds = max(0, int((time.time() if now is None else now) - timestamp))
     if seconds < 5:
-        return 'just now'
+        return tr('just_now')
     for scale, label in ((86400, 'day'), (3600, 'hour'), (60, 'minute'), (1, 'second')):
         if seconds >= scale:
             count = seconds // scale
-            return f'{count} {label}{"s" if count != 1 else ""} ago'
+            return tr(label if count == 1 else label + 's', count=count)
 
 
 class RecycleInfo(ctypes.Structure):
@@ -55,7 +54,7 @@ class RecycleInfo(ctypes.Structure):
 def drive_root(letter):
     letter = letter.upper().rstrip(':\\')
     if len(letter) != 1 or not 'A' <= letter <= 'Z':
-        raise ValueError('Invalid drive letter')
+        raise ValueError(tr('invalid_drive_letter'))
     return letter + ':\\'
 
 
@@ -75,9 +74,9 @@ def normalize_folders(paths):
         path = ntpath.normpath(raw)
         drive, tail = ntpath.splitdrive(path)
         if len(drive) != 2 or drive[1] != ':' or not tail.startswith('\\') or tail == '\\':
-            raise ValueError('Choose a folder on a local drive, not a drive root.')
+            raise ValueError(tr('choose_a_folder_on_a'))
         if '$recycle.bin' in path.casefold().split('\\'):
-            raise ValueError('Use the Recycle Bin option instead of adding its system folder.')
+            raise ValueError(tr('use_the_recycle_bin_option'))
         path = drive.upper() + tail
         key = path.casefold()
         if any(key == p.casefold() or key.startswith(p.casefold() + '\\') for p in result):
@@ -93,7 +92,7 @@ def folder_size(paths, cancelled=lambda: False):
     stack = list(paths)
     while stack:
         if cancelled():
-            raise InterruptedError('Measurement cancelled')
+            raise InterruptedError(tr('measurement_cancelled'))
         path = stack.pop()
         try:
             info = os.stat(path, follow_symlinks=False)
@@ -130,8 +129,7 @@ def measure(letter, include_bin=True, folders=(), cancelled=lambda: False):
         info.cbSize = ctypes.sizeof(info)
         result = query_bin(root, ctypes.byref(info))
         if result != 0:
-            raise OSError(f'Cannot read Recycle Bin on {root} (0x{result & 0xffffffff:08X}). '
-                          'You can disable Recycle Bin monitoring in Settings.')
+            raise OSError(tr('bin_error', root=root, code=result & 0xffffffff))
         recycled = info.size
     selected = [p for p in normalize_folders(folders) if ntpath.splitdrive(p)[0].upper() == root[:2]]
     ignored = folder_size(selected, cancelled)
@@ -187,7 +185,7 @@ class Extremes:
         self.previous = sample
 
 
-DEFAULTS = {'window_minutes': 60, 'alerts': ALERTS, 'delay': 5.0, 'include_bin': True, 'folders': [], 'load_previous': True,
+DEFAULTS = {'window_minutes': 60, 'alerts': ALERTS, 'delay': 5.0, 'include_bin': True, 'folders': [], 'startup': 'ask', 'language': 'en_US',
             'theme': 'dark', 'selected': ['C'], 'colors': {}, 'close_action': 'ask'}
 
 
@@ -245,18 +243,32 @@ class Store:
         profile = self.profile(include_bin, folders)
         row = self.db.execute('SELECT id,profile FROM sessions WHERE drive=? ORDER BY id DESC LIMIT 1', (letter,)).fetchone()
         if restore and row and row[1] == profile:
+            with self.db:
+                self.ensure_baseline(row[0])
             return row[0]
         with self.db:
             return self.db.execute('INSERT INTO sessions(drive,started,profile) VALUES (?,?,?)',
                                    (letter, time.time(), profile)).lastrowid
 
-    def add(self, sid, sample):
+    def add(self, sid, sample, manual=False):
         with self.db:
             self.db.execute('INSERT INTO readings(session,timestamp,free,recycled,ignored) VALUES (?,?,?,?,?)',
                             (sid, sample.timestamp, sample.free, sample.recycled, sample.ignored))
-            if not self.db.execute('SELECT 1 FROM markers WHERE session=?', (sid,)).fetchone():
-                self.db.execute('INSERT INTO markers(session,timestamp,value) VALUES (?,?,?)',
-                                (sid, sample.timestamp, sample.total))
+            self.ensure_baseline(sid)
+            if manual:
+                self.db.execute("""
+                    INSERT INTO markers(session,timestamp,value) SELECT ?,?,?
+                    WHERE NOT EXISTS (SELECT 1 FROM markers WHERE session=? AND timestamp=?)
+                """, (sid, sample.timestamp, sample.total, sid, sample.timestamp))
+
+    def ensure_baseline(self, sid):
+        """Use the first saved reading even if the chart only shows a later window."""
+        self.db.execute("""
+            INSERT INTO markers(session,timestamp,value)
+            SELECT session,timestamp,free+recycled+ignored FROM readings
+            WHERE session=? AND NOT EXISTS (SELECT 1 FROM markers WHERE session=?)
+            ORDER BY id LIMIT 1
+        """, (sid, sid))
 
     def recent(self, sid, cutoff, ticks):
         # Warm up rolling comparisons before the left edge of the chart.

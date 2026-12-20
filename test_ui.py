@@ -70,6 +70,29 @@ class UITests(unittest.TestCase):
         QTest.qWait(1200)
         self.assertAlmostEqual(chart.x_for(stamp), chart.area().right())
 
+    def test_fresh_start_marker_tracks_changes_without_manual_marker(self):
+        dialog = Settings(self.window.config, ['C'], self.window)
+        dialog.startup.setCurrentIndex(dialog.startup.findData('fresh'))
+        config = dialog.result_config()
+        self.assertEqual(config['language'], 'en_US')
+        self.assertEqual(config['startup'], 'fresh')
+        dialog.deleteLater()
+        import json
+        self.window.store.set('config_v2', json.dumps(config))
+        with patch.object(Window, 'sample', lambda self: None), patch.object(
+                QMessageBox, 'question', lambda *args: self.fail('Unexpected prompt')):
+            other = Window(Store(Path(self.temp.name) / 'test.db'))
+        sid = other.sessions['C']
+        self.assertNotEqual(sid, self.window.sessions['C'])
+        stamp = time.time()
+        other.record('C', sid, Sample(stamp, 1024**3, 4096))
+        other.record('C', sid, Sample(stamp + 5, 1024**3, 4096 + 1024**2))
+        self.assertEqual(other.store.markers(sid), [(stamp, 1024**3 + 4096)])
+        self.assertIn('+1 MiB', other.panels['C'].delta.text())
+        other.quitting = True
+        other.close()
+        other.deleteLater()
+
     def test_reset_and_rolling_time(self):
         chart = self.window.panels['C'].chart
         sid = self.window.sessions['C']

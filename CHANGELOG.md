@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 — 2026-12-20
+
+- Use the first successful reading on each drive as the starting marker.
+  Recover missing markers from the earliest saved reading, even outside the chart window.
+- Added a Previous session setting with Ask every time, Always restore and Always start fresh.
+- Moved interface text to locale/en_US.json and added a language selector.
+  English (United States) is the first available language.
+- Added a standalone Windows executable with bundled icons and translations.
+
 ## 0.3 — 2026-12-20
 
 - Compare actual free space (solid line) with cleanup progress including the

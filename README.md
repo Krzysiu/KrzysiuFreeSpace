@@ -1,4 +1,4 @@
-# KrzysiuFreeSpace 0.3
+# KrzysiuFreeSpace 0.3.1
 
 <img src="assets/icon.svg" width="88" alt="KrzysiuFreeSpace icon">
 
@@ -44,6 +44,12 @@ from Krzysiu's ideas and requirements. The code, UI, documentation and icon were
 created with AI assistance.
 
 ## Run
+
+Download [KrzysiuFreeSpace.exe](https://github.com/Krzysiu/KrzysiuFreeSpace/releases/download/v0.3.1/KrzysiuFreeSpace.exe)
+for Windows x64, or extract the EXE from the [release ZIP](https://github.com/Krzysiu/KrzysiuFreeSpace/releases/download/v0.3.1/KrzysiuFreeSpace-0.3.1-windows-x64.zip).
+Run it directly without installing Python. Optional custom icons go in an icons folder next to the executable.
+
+### Run from source
 
 Requires **Windows 10/11**, **Python 3.10+** and **PySide6**.
 
@@ -125,9 +131,15 @@ The location is retained from version 0.1 so existing data can be imported
 without moving it. Legacy readings are imported once; the old table is retained.
 Back up this file to keep your history and settings. It is not part of the repository.
 
-When saved readings exist, startup asks whether to load previous sessions.
-Yes resumes the latest compatible session and markers for each drive.
-No starts fresh. Turning a drive off pauses new measurements for it; turning
+Under Settings → General → Previous session, choose Ask every time (default),
+Always restore or Always start fresh. The prompt appears only when history exists.
+The first successful reading on each drive sets the baseline for a new session.
+The change is zero until a later reading differs from that baseline.
+
+Settings → General → Language currently offers English (United States), en_US.
+The interface catalog is in locale/en_US.json. Language selection applies on startup.
+Restoring resumes the latest compatible session and markers for each drive.
+Turning a drive off pauses new measurements for it; turning
 it back on continues its current session. The app measures only while running,
 including while hidden in the tray.
 

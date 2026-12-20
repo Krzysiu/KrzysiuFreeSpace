@@ -1,4 +1,4 @@
-"""KrzysiuFreeSpace 0.3 — a small Windows disk cleanup logger."""
+"""KrzysiuFreeSpace 0.3.1 — a small Windows disk cleanup logger."""
 import copy
 import json
 import os
@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (
     QToolTip, QVBoxLayout, QWidget,
 )
 from PySide6.QtWidgets import QSpinBox, QGridLayout
+from translations import LANGUAGES, select_language, tr
 from core import ALERTS, Extremes, Store, drives, format_size, measure, normalize_folders, relative_time
 
 APP_NAME = 'KrzysiuFreeSpace'
-VERSION = '0.3'
+VERSION = '0.3.1'
 TITLE = f'{APP_NAME} {VERSION}'
 GITHUB_URL = 'https://github.com/Krzysiu'
 COFFEE_URL = 'https://buymeacoffee.com/krzysiunet'
@@ -65,10 +66,13 @@ def apply_theme(app, theme):
 
 
 ICONS = ASSETS.parent / 'icons'
+CUSTOM_ICONS = Path(sys.executable).parent / 'icons' if getattr(sys, 'frozen', False) else ICONS
 
 
 def icon_files():
-    return sorted((p for p in ICONS.glob('*') if p.suffix.lower() in ('.svg', '.ico', '.png')),
+    files = {p.name: p for directory in (ICONS, CUSTOM_ICONS)
+             for p in directory.glob('*') if p.suffix.lower() in ('.svg', '.ico', '.png')}
+    return sorted(files.values(),
                   key=lambda p: p.name.lower())
 
 
@@ -146,17 +150,12 @@ class Chart(QWidget):
         sample = self.samples[self.hover]
         palette = colors_for(self.config, self.letter)
         marker = next((m for m in reversed(self.markers) if m[0] <= sample.timestamp), None)
-        change = f'<br>Since marker: <b>{format_size(sample.total - marker[1], True)}</b>' if marker else ''
-        excluded = sample.recycled + sample.ignored
-        text = (f'<b>{self.letter}: · {relative_time(sample.timestamp)}</b><br>'
-                f'{datetime.fromtimestamp(sample.timestamp):%Y-%m-%d %H:%M:%S}<br><br>'
-                f'Logged free space: <b>{format_size(sample.total)}</b><br>'
-                f'Without Recycle Bin: {format_size(sample.total - sample.recycled)}<br>'
-                f'Actual free space: {format_size(sample.free)}<br>'
-                f'<span style="color:{palette["excluded"]}">'
-                f'Recycle Bin: {format_size(sample.recycled)}<br>'
-                f'Ignored folders: {format_size(sample.ignored)}<br>'
-                f'Added to actual free: +{format_size(excluded)}</span>{change}')
+        change = tr('marker_change', change=format_size(sample.total - marker[1], True)) if marker else ''
+        text = tr('tooltip', drive=self.letter, age=relative_time(sample.timestamp),
+                  date=datetime.fromtimestamp(sample.timestamp), total=format_size(sample.total),
+                  without_bin=format_size(sample.total - sample.recycled), actual=format_size(sample.free),
+                  color=palette['excluded'], bin=format_size(sample.recycled), ignored=format_size(sample.ignored),
+                  added=format_size(sample.recycled + sample.ignored), change=change)
         QToolTip.showText(event.globalPosition().toPoint(), text, self)
         self.update()
 
@@ -175,7 +174,7 @@ class Chart(QWidget):
         p.fillRect(self.rect(), background)
         p.setPen(foreground)
         if not self.samples:
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, 'Waiting for a measurement…')
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr('waiting_for_a_measurement'))
             return
         low = min(s.free for s in self.samples)
         high = max(s.total for s in self.samples)
@@ -183,7 +182,7 @@ class Chart(QWidget):
         low, high = max(0, low - margin), high + margin
         step = (high - low) / 4
         unit = 1024**3 if high >= 1024**3 else 1024**2
-        suffix = 'GiB' if unit == 1024**3 else 'MiB'
+        suffix = tr('units')[3 if unit == 1024**3 else 2]
         precision = 0
         while step / unit < 10 ** -precision:
             precision += 1
@@ -201,7 +200,7 @@ class Chart(QWidget):
             stamp = self.start + (self.end - self.start) * fraction
             x = self.x_for(stamp)
             p.drawText(QRectF(min(x - 45, self.width() - 92), area.bottom() + 6, 90, 30),
-                       Qt.AlignmentFlag.AlignCenter, datetime.fromtimestamp(stamp).strftime('%H:%M:%S'))
+                       Qt.AlignmentFlag.AlignCenter, datetime.fromtimestamp(stamp).strftime(tr('time_format')))
         p.setPen(QPen(foreground, 1, Qt.PenStyle.DashLine))
         for stamp, _ in self.markers:
             if self.start <= stamp <= self.end:
@@ -257,8 +256,8 @@ class Panel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         self.title = QLabel()
         self.title.setStyleSheet('font-size: 21px; font-weight: 600;')
-        self.delta = QLabel('Waiting for first measurement')
-        self.status = QLabel('Ready')
+        self.delta = QLabel(tr('waiting_for_first_measurement'))
+        self.status = QLabel(tr('ready'))
         self.status.setWordWrap(True)
         self.chart = Chart(letter, config)
         header = QHBoxLayout()
@@ -279,16 +278,16 @@ class Panel(QWidget):
     def refresh(self):
         config = self.chart.config
         colors = colors_for(config, self.letter)
-        parts = ['Free']
+        parts = [tr('free')]
         if config['include_bin']:
-            parts.append('Recycle Bin')
+            parts.append(tr('recycle_bin'))
         if any(path[:2].upper() == self.letter + ':' for path in config['folders']):
-            parts.append('ignored folders')
+            parts.append(tr('ignored_folders'))
         for index, (line, label) in enumerate(self.legend):
             visible = index == 0 or len(parts) > 1
             line.setVisible(visible)
             label.setVisible(visible)
-            label.setText(' + '.join(parts) if index else 'Actual free')
+            label.setText(' + '.join(parts) if index else tr('actual_free'))
             pix = QPixmap(32, 10)
             pix.fill(Qt.GlobalColor.transparent)
             painter = QPainter(pix)
@@ -304,8 +303,8 @@ class Panel(QWidget):
                 stamp, baseline = self.chart.markers[-1]
                 delta = sample.total - baseline
                 color = ('#24b879' if delta > 0 else '#ef6461' if delta < 0 else colors_for(self.chart.config, self.letter)['excluded'])
-                self.delta.setText(f'<span style="color:{color};font-weight:600">{format_size(delta, True)}</span> '
-                                   f'since marker · {datetime.fromtimestamp(stamp):%H:%M:%S}')
+                self.delta.setText(tr('delta', color=color, change=format_size(delta, True),
+                                      stamp=datetime.fromtimestamp(stamp)))
         self.chart.update()
 
 
@@ -313,7 +312,7 @@ class Settings(QDialog):
     def __init__(self, config, letters, parent):
         super().__init__(parent)
         self.config = copy.deepcopy(config)
-        self.setWindowTitle('Settings')
+        self.setWindowTitle(tr('settings'))
         self.resize(540, 510)
         outer = QVBoxLayout(self)
         tabs = QTabWidget()
@@ -323,76 +322,86 @@ class Settings(QDialog):
         self.delay = QDoubleSpinBox()
         self.delay.setRange(0.5, 86400)
         self.delay.setValue(config['delay'])
-        self.delay.setSuffix(' seconds')
-        form.addRow('Measurement interval', self.delay)
-        self.bin = QCheckBox('Count Recycle Bin as free space')
+        self.delay.setSuffix(tr('seconds_label'))
+        form.addRow(tr('measurement_interval'), self.delay)
+        self.bin = QCheckBox(tr('count_recycle_bin_as_free'))
         self.bin.setChecked(config['include_bin'])
         form.addRow(self.bin)
         self.minutes = QSpinBox()
         self.minutes.setRange(1, 1440)
         self.minutes.setValue(config['window_minutes'])
-        self.minutes.setSuffix(' min')
-        form.addRow('Rolling time window', self.minutes)
-        refresh = QPushButton('Refresh drives')
+        self.minutes.setSuffix(tr('min'))
+        form.addRow(tr('rolling_time_window'), self.minutes)
+        refresh = QPushButton(tr('refresh_drives'))
         refresh.clicked.connect(parent.refresh_drives)
         form.addRow(refresh)
         self.close_action = QComboBox()
-        for label, value in (('Ask every time', 'ask'), ('Hide to tray', 'hide'), ('Quit application', 'quit')):
+        for label, value in ((tr('ask_every_time'), 'ask'), (tr('hide_to_tray'), 'hide'), (tr('quit_application'), 'quit')):
             self.close_action.addItem(label, value)
         self.close_action.setCurrentIndex(max(0, self.close_action.findData(config['close_action'])))
-        form.addRow('When clicking X', self.close_action)
+        form.addRow(tr('when_clicking_x'), self.close_action)
         self.theme = QComboBox()
-        self.theme.addItems(['dark', 'light'])
-        self.theme.setCurrentText(config['theme'])
-        form.addRow('Theme', self.theme)
-        note = QLabel('Changes to Recycle Bin or ignored folders start a new session for affected drives. '
-                      'Appearance changes keep your measurements and markers.')
+        for code in ('dark', 'light'):
+            self.theme.addItem(tr(code), code)
+        self.theme.setCurrentIndex(self.theme.findData(config['theme']))
+        self.startup = QComboBox()
+        for code, key in [('ask', 'ask_every_time'), ('restore', 'always_restore'), ('fresh', 'start_fresh')]:
+            self.startup.addItem(tr(key), code)
+        self.startup.setCurrentIndex(max(0, self.startup.findData(config['startup'])))
+        form.addRow(tr('startup'), self.startup)
+        self.language = QComboBox()
+        for code, path in sorted(LANGUAGES.items()):
+            name = json.loads(path.read_text(encoding='utf-8'))['language_name']
+            self.language.addItem(f'{name} ({code})', code)
+        self.language.setCurrentIndex(max(0, self.language.findData(config['language'])))
+        form.addRow(tr('language'), self.language)
+        form.addRow(tr('theme'), self.theme)
+        note = QLabel(tr('changes_to_recycle_bin_or'))
         note.setWordWrap(True)
         form.addRow(note)
-        tabs.addTab(general, 'General')
+        tabs.addTab(general, tr('general'))
         folders = QWidget()
         folder_layout = QVBoxLayout(folders)
-        hint = QLabel('Count files in these folders as free space, on their own drive only. '
-                      'Nothing is deleted or moved.')
+        hint = QLabel(tr('count_files_in_these_folders'))
         hint.setWordWrap(True)
         folder_layout.addWidget(hint)
         self.folders = QListWidget()
         self.folders.addItems(config['folders'])
         folder_layout.addWidget(self.folders)
         row = QHBoxLayout()
-        add = QPushButton('Add folder…')
-        remove = QPushButton('Remove selected')
+        add = QPushButton(tr('add_folder'))
+        remove = QPushButton(tr('remove_selected'))
         add.clicked.connect(self.add_folder)
         remove.clicked.connect(lambda: self.folders.takeItem(self.folders.currentRow()))
         row.addWidget(add)
         row.addWidget(remove)
         folder_layout.addLayout(row)
-        tabs.addTab(folders, 'Ignore folders')
+        tabs.addTab(folders, tr('ignore_folders'))
         appearance = QWidget()
         appearance_form = QFormLayout(appearance)
         self.drive = QComboBox()
         self.drive.addItems(sorted(set(letters) | set(config['selected']) | {'C', 'D'}))
-        appearance_form.addRow('Drive', self.drive)
+        appearance_form.addRow(tr('drive'), self.drive)
         self.color_buttons = {}
-        for key, label in (('background', 'Chart background'), ('line', 'Drive / line color'), ('excluded', 'Recycle Bin / ignored color')):
+        for key, label in (('background', tr('chart_background')), ('line', tr('drive_line_color')), ('excluded', tr('recycle_bin_ignored_color'))):
             button = QPushButton()
             button.clicked.connect(lambda checked=False, k=key: self.pick_color(k))
             self.color_buttons[key] = button
             appearance_form.addRow(label, button)
-        reset = QPushButton('Restore automatic colors for this drive')
+        reset = QPushButton(tr('restore_automatic_colors_for_this'))
         reset.clicked.connect(self.reset_colors)
         appearance_form.addRow(reset)
-        hint = QLabel('Colors are saved separately for each drive and theme.')
+        hint = QLabel(tr('colors_are_saved_separately_for'))
         hint.setWordWrap(True)
         appearance_form.addRow(hint)
-        tabs.addTab(appearance, 'Colors')
+        tabs.addTab(appearance, tr('colors'))
         alerts = QWidget()
         grid = QGridLayout(alerts)
         self.rules = {}
-        for col, label in enumerate(('Alert', 'Ticks', 'MiB', 'Color', 'Icon')):
+        for col, label in enumerate((tr('alert'), tr('ticks'), tr('mib'), tr('color'), tr('icon'))):
             grid.addWidget(QLabel(label), 0, col)
         for row, key in enumerate(ALERTS, 1):
-            enabled = QCheckBox(key)
+            enabled = QCheckBox(tr(key.lower().replace(' ', '_')))
             ticks, mb = QSpinBox(), QSpinBox()
             ticks.setRange(1, 10000)
             mb.setRange(1, 100000000)
@@ -404,16 +413,18 @@ class Settings(QDialog):
             self.rules[key] = (enabled, ticks, mb, color, icon)
             for column, widget in enumerate(self.rules[key]):
                 grid.addWidget(widget, row, column)
-        defaults = QPushButton('Reset to defaults')
+        defaults = QPushButton(tr('reset_to_defaults'))
         defaults.clicked.connect(lambda: self.load_rules(ALERTS))
         grid.addWidget(defaults, 5, 0, 1, 5)
         grid.setRowStretch(6, 1)
         self.load_rules(config['alerts'])
-        tabs.addTab(alerts, 'Extremes alerts')
+        tabs.addTab(alerts, tr('extremes_alerts'))
         self.drive.currentTextChanged.connect(self.refresh_colors)
         self.theme.currentTextChanged.connect(self.refresh_colors)
         self.refresh_colors()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr('save'))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr('cancel'))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
@@ -424,7 +435,7 @@ class Settings(QDialog):
         button.setStyleSheet(f'border: 3px solid {value}; border-radius: 4px;')
 
     def choose_alert_color(self, button):
-        color = QColorDialog.getColor(QColor(button.text()), self, 'Alert color')
+        color = QColorDialog.getColor(QColor(button.text()), self, tr('alert_color'))
         if color.isValid():
             self.set_alert_color(button, color.name())
 
@@ -439,41 +450,42 @@ class Settings(QDialog):
             icon.setCurrentIndex(max(0, index if index >= 0 else icon.findText(rule['icon'])))
 
     def add_folder(self):
-        path = QFileDialog.getExistingDirectory(self, 'Choose a folder to count as free space')
+        path = QFileDialog.getExistingDirectory(self, tr('choose_a_folder_to_count'))
         if not path:
             return
         try:
             folders = normalize_folders([self.folders.item(i).text() for i in range(self.folders.count())] + [path])
         except ValueError as exc:
-            QMessageBox.warning(self, 'Folder not supported', str(exc))
+            QMessageBox.warning(self, tr('folder_not_supported'), str(exc))
             return
         self.folders.clear()
         self.folders.addItems(folders)
 
     def refresh_colors(self):
-        self.config['theme'] = self.theme.currentText()
+        self.config['theme'] = self.theme.currentData()
         for key, color in colors_for(self.config, self.drive.currentText()).items():
             self.color_buttons[key].setText(color)
             text = '#172334' if QColor(color).lightnessF() > 0.5 else '#ffffff'
             self.color_buttons[key].setStyleSheet(f'background-color:{color};color:{text};')
 
     def pick_color(self, key):
-        color = QColorDialog.getColor(QColor(colors_for(self.config, self.drive.currentText())[key]), self, 'Choose color')
+        color = QColorDialog.getColor(QColor(colors_for(self.config, self.drive.currentText())[key]), self, tr('choose_color'))
         if color.isValid():
-            self.config['colors'].setdefault(self.theme.currentText(), {}).setdefault(self.drive.currentText(), {})[key] = color.name()
+            self.config['colors'].setdefault(self.theme.currentData(), {}).setdefault(self.drive.currentText(), {})[key] = color.name()
             self.refresh_colors()
 
     def reset_colors(self):
-        self.config['colors'].setdefault(self.theme.currentText(), {}).pop(self.drive.currentText(), None)
+        self.config['colors'].setdefault(self.theme.currentData(), {}).pop(self.drive.currentText(), None)
         self.refresh_colors()
 
     def result_config(self):
         for key, (enabled, ticks, mb, color, icon) in self.rules.items():
             self.config['alerts'][key] = dict(enabled=enabled.isChecked(), ticks=ticks.value(),
                 mb=mb.value(), color=color.text(), icon=icon.currentData() or ALERTS[key]['icon'])
-        self.config.update(delay=self.delay.value(), include_bin=self.bin.isChecked(),
+        self.config.update(startup=self.startup.currentData(), language=self.language.currentData(),
+                           delay=self.delay.value(), include_bin=self.bin.isChecked(),
                            close_action=self.close_action.currentData(),
-                           window_minutes=self.minutes.value(), theme=self.theme.currentText(),
+                           window_minutes=self.minutes.value(), theme=self.theme.currentData(),
                            folders=normalize_folders([self.folders.item(i).text() for i in range(self.folders.count())]))
         return self.config
 
@@ -501,11 +513,11 @@ class Window(QMainWindow):
     def __init__(self, store):
         super().__init__()
         self.store, self.config = store, store.config()
-        self.restore = False
-        if store.db.execute('SELECT 1 FROM readings LIMIT 1').fetchone():
+        select_language(self.config['language'])
+        self.restore = self.config['startup'] == 'restore'
+        if self.config['startup'] == 'ask' and store.db.execute('SELECT 1 FROM readings LIMIT 1').fetchone():
             self.restore = QMessageBox.question(
-                self, TITLE, 'Load previous sessions and markers?\n'
-                'Choose No to start fresh. Saved readings will be kept.',
+                self, TITLE, tr('load_previous_sessions_and_markers'),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
         self.panels, self.sessions, self.readers, self.buttons = {}, {}, {}, {}
@@ -520,27 +532,27 @@ class Window(QMainWindow):
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
         row = QHBoxLayout()
-        logo = QLabel('KrzysiuFreeSpace')
+        logo = QLabel(APP_NAME)
         logo.setStyleSheet('font-size: 20px; font-weight: 700;')
         row.addWidget(logo)
         row.addStretch()
-        self.now = QPushButton('Measure now')
+        self.now = QPushButton(tr('measure_now'))
         self.now.clicked.connect(self.sample)
-        marker = QPushButton('Add marker')
-        marker.setToolTip('Set a new baseline at the next successful measurement for each active drive')
+        marker = QPushButton(tr('add_marker'))
+        marker.setToolTip(tr('set_a_new_baseline_at'))
         marker.clicked.connect(self.add_marker)
-        settings = QPushButton('Settings')
+        settings = QPushButton(tr('settings'))
         settings.clicked.connect(self.settings)
-        about = QPushButton('About')
+        about = QPushButton(tr('about'))
         about.clicked.connect(self.about)
-        reset = QPushButton('Reset charts')
+        reset = QPushButton(tr('reset_charts'))
         reset.clicked.connect(self.reset_charts)
-        reset.setToolTip('Start fresh on all active drives and keep older readings in the database')
+        reset.setToolTip(tr('start_fresh_on_all_active'))
         for widget in (self.now, marker, reset, settings, about):
             row.addWidget(widget)
         layout.addLayout(row)
         drive_row = QHBoxLayout()
-        drive_row.addWidget(QLabel('Drives'))
+        drive_row.addWidget(QLabel(tr('drives')))
         self.drive_buttons = QHBoxLayout()
         drive_row.addLayout(self.drive_buttons)
         drive_row.addStretch()
@@ -550,7 +562,7 @@ class Window(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.splitter)
         layout.addWidget(scroll, 1)
-        self.empty = QLabel('Turn on a drive above to start logging.')
+        self.empty = QLabel(tr('turn_on_a_drive_above'))
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.empty)
         self.timer = QTimer(self)
@@ -558,8 +570,8 @@ class Window(QMainWindow):
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(TITLE)
         tray_menu = QMenu(self)
-        for text, callback in (('Show window', self.show_window), ('Add marker', self.add_marker),
-                               ('Settings', self.open_settings_from_tray), ('About', self.about), ('Quit', self.quit_application)):
+        for text, callback in ((tr('show_window'), self.show_window), (tr('add_marker'), self.add_marker),
+                               (tr('settings'), self.open_settings_from_tray), (tr('about'), self.about), (tr('quit'), self.quit_application)):
             action = QAction(text, self)
             action.triggered.connect(callback)
             tray_menu.addAction(action)
@@ -578,7 +590,7 @@ class Window(QMainWindow):
             self.pending_markers.discard(letter)
             panel.chart.reload(self.store, self.sessions[letter])
             panel.chart.markers = []
-            panel.delta.setText('Waiting for first measurement')
+            panel.delta.setText(tr('waiting_for_first_measurement'))
             panel.status.clear()
             panel.refresh()
         self.sample()
@@ -587,7 +599,7 @@ class Window(QMainWindow):
         try:
             self.store.set('config_v2', json.dumps(self.config))
         except Exception as exc:
-            QMessageBox.warning(self, 'Settings could not be saved', str(exc))
+            QMessageBox.warning(self, tr('settings_could_not_be_saved'), str(exc))
 
     def refresh_drives(self):
         letters = sorted(set(drives()) | set(self.config['selected']))
@@ -620,7 +632,7 @@ class Window(QMainWindow):
                 panel.chart.reload(self.store, self.sessions[letter])
                 panel.chart.markers = self.store.markers(self.sessions[letter])
                 if panel.chart.samples:
-                    panel.status.setText('Restored history · waiting for a current measurement')
+                    panel.status.setText(tr('restored_history_waiting_for_a'))
             self.panels[letter].chart.config = self.config
             self.panels[letter].refresh()
         for letter, button in self.buttons.items():
@@ -653,17 +665,17 @@ class Window(QMainWindow):
             worker.measured.connect(self.record)
             worker.failed.connect(self.failed)
             worker.finished.connect(lambda disk=letter: self.reader_done(disk))
-            self.panels[letter].status.setText('Measuring…' + (' New marker pending.' if letter in self.pending_markers else ''))
+            self.panels[letter].status.setText(tr('measuring') + (tr('new_marker_pending') if letter in self.pending_markers else ''))
             worker.start()
 
     def record(self, letter, sid, sample):
         try:
-            self.store.add(sid, sample)
-            if sid == self.sessions.get(letter) and letter in self.pending_markers:
-                self.store.mark(sid, sample)
+            pending = sid == self.sessions.get(letter) and letter in self.pending_markers
+            self.store.add(sid, sample, manual=pending)
+            if pending:
                 self.pending_markers.discard(letter)
         except Exception as exc:
-            self.failed(letter, sid, f'Could not save measurement: {exc}')
+            self.failed(letter, sid, tr('save_error', error=exc))
             return
         panel = self.panels.get(letter)
         if panel and sid == self.sessions[letter]:
@@ -672,13 +684,13 @@ class Window(QMainWindow):
             panel.chart.advance(sample.timestamp)
             panel.chart.markers = self.store.markers(sid)
             panel.refresh()
-            panel.status.setText(f'Saved {datetime.fromtimestamp(sample.timestamp):%H:%M:%S}')
+            panel.status.setText(tr('saved', stamp=datetime.fromtimestamp(sample.timestamp)))
             summary = [f'{disk}: {format_size(p.chart.samples[-1].total)}' for disk, p in self.panels.items() if p.chart.samples]
             self.tray.setToolTip(TITLE + '\n' + '\n'.join(summary))
 
     def failed(self, letter, sid, message):
         if letter in self.panels and self.sessions[letter] == sid:
-            self.panels[letter].status.setText(f'{message} Retrying automatically. Last reading kept.')
+            self.panels[letter].status.setText(tr('retry', message=message))
 
     def reader_done(self, letter):
         worker = self.readers.pop(letter)
@@ -692,7 +704,7 @@ class Window(QMainWindow):
     def add_marker(self):
         self.pending_markers.update(self.config['selected'])
         for letter in self.config['selected']:
-            self.panels[letter].status.setText('New marker pending at the next successful measurement…')
+            self.panels[letter].status.setText(tr('new_marker_pending_at_the'))
         self.sample()
 
     def settings(self):
@@ -721,26 +733,20 @@ class Window(QMainWindow):
 
     def about(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle(f'About {APP_NAME}')
+        dialog.setWindowTitle(tr('about_title', name=APP_NAME))
         dialog.setMinimumWidth(400)
         layout = QVBoxLayout(dialog)
         icon = QLabel()
         icon.setPixmap(self.windowIcon().pixmap(64, 64))
         layout.addWidget(icon)
         text = QLabel(
-            f'<h2>{TITLE}</h2>'
-            '<p>Live feedback while cleaning up your drives.</p>'
-            '<p>Count files in the Recycle Bin as cleanup progress '
-            'without having to empty it. Your files remain recoverable.</p>'
-            '<p>Created by Krzysiu with AI assistance (OpenAI Codex).<br>MIT license.</p>'
-            f'<p><a href="{GITHUB_URL}">Krzysiu on GitHub</a><br>'
-            f'<a href="{GITHUB_URL}/KrzysiuFreeSpace">Project on GitHub</a><br>'
-            f'<a href="{COFFEE_URL}">Buy Me a Coffee</a></p>'
+            tr('about_body', TITLE=TITLE, GITHUB_URL=GITHUB_URL, COFFEE_URL=COFFEE_URL)
         )
         text.setWordWrap(True)
         text.setOpenExternalLinks(True)
         layout.addWidget(text)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText(tr('close'))
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.exec()
@@ -769,12 +775,12 @@ class Window(QMainWindow):
             if action == 'ask' and QSystemTrayIcon.isSystemTrayAvailable():
                 prompt = QMessageBox(self)
                 prompt.setWindowTitle(TITLE)
-                prompt.setText('Do you want to hide application to the tray?')
-                prompt.setInformativeText('Monitoring will continue in the background.')
-                hide = prompt.addButton('Hide to tray', QMessageBox.ButtonRole.YesRole)
-                quit_button = prompt.addButton('Quit application', QMessageBox.ButtonRole.NoRole)
-                prompt.addButton(QMessageBox.StandardButton.Cancel)
-                remember = QCheckBox('Save as default', prompt)
+                prompt.setText(tr('do_you_want_to_hide'))
+                prompt.setInformativeText(tr('monitoring_will_continue_in_the'))
+                hide = prompt.addButton(tr('hide_to_tray'), QMessageBox.ButtonRole.YesRole)
+                quit_button = prompt.addButton(tr('quit_application'), QMessageBox.ButtonRole.NoRole)
+                prompt.addButton(QMessageBox.StandardButton.Cancel).setText(tr('cancel'))
+                remember = QCheckBox(tr('save_as_default'), prompt)
                 prompt.setCheckBox(remember)
                 prompt.setDefaultButton(hide)
                 prompt.exec()
@@ -815,7 +821,7 @@ def main():
     try:
         window = Window(Store(path))
     except Exception as exc:
-        QMessageBox.critical(None, TITLE, f'Could not start the application:\n{exc}')
+        QMessageBox.critical(None, TITLE, tr('start_error', error=exc))
         return 1
     window.show()
     return app.exec()
